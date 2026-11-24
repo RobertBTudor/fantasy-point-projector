@@ -41,6 +41,47 @@ CREATE TABLE IF NOT EXISTS games (
     roof TEXT, surface TEXT, temp REAL, wind REAL, div_game INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS charting (
+    game_id TEXT, play_id INTEGER, season INTEGER, week INTEGER,
+    is_play_action INTEGER, is_screen_pass INTEGER, is_rpo INTEGER, is_motion INTEGER,
+    is_contested_ball INTEGER, is_catchable_ball INTEGER,
+    n_blitzers INTEGER, n_pass_rushers INTEGER, n_defense_box INTEGER,
+    PRIMARY KEY (game_id, play_id)
+);
+
+CREATE TABLE IF NOT EXISTS ngs_receiving (
+    player_id TEXT, season INTEGER, week INTEGER,
+    avg_cushion REAL, avg_separation REAL, avg_intended_air_yards REAL, targets INTEGER,
+    PRIMARY KEY (player_id, season, week)
+);
+
+CREATE TABLE IF NOT EXISTS injuries (
+    player_id TEXT, season INTEGER, week INTEGER, team TEXT, position TEXT,
+    report_status TEXT, practice_status TEXT, injury TEXT,
+    PRIMARY KEY (player_id, season, week)
+);
+
+CREATE TABLE IF NOT EXISTS roster_status (
+    player_id TEXT, season INTEGER, week INTEGER, team TEXT, status TEXT,
+    PRIMARY KEY (player_id, season, week)
+);
+
+CREATE TABLE IF NOT EXISTS qb_depth (
+    season INTEGER, week INTEGER, team TEXT, depth_rank INTEGER, player_id TEXT,
+    PRIMARY KEY (season, week, team, depth_rank)
+);
+
+CREATE TABLE IF NOT EXISTS depth_chart (
+    season INTEGER, week INTEGER, team TEXT, position TEXT, depth_rank INTEGER,
+    player_id TEXT,
+    PRIMARY KEY (season, week, player_id)
+);
+
+CREATE TABLE IF NOT EXISTS weather (
+    game_id TEXT PRIMARY KEY, season INTEGER, week INTEGER,
+    indoor INTEGER, temp REAL, wind REAL, precip REAL
+);
+
 CREATE INDEX IF NOT EXISTS idx_plays_week ON plays (season, week);
 CREATE INDEX IF NOT EXISTS idx_pg_week ON player_games (season, week);
 CREATE INDEX IF NOT EXISTS idx_games_week ON games (season, week);

@@ -1,0 +1,178 @@
+"""Matchup model: usage + opponent + play-type matchups + game script.
+
+Trained walk-forward: to project week W it trains only on weeks before W.
+"""
+import sqlite3
+
+import lightgbm as lgb
+import numpy as np
+import pandas as pd
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import RidgeCV
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from fantasy_projector.config import MIN_TRAIN_WEEK, POSITIONS, SEASON
+from fantasy_projector.features.build import build
+
+FEATURES = [
+    # recent usage and production
+    "points_l3", "points_l5", "points_szn", "points_std", "games_played",
+    "weeks_since_played", "targets_l3", "targets_szn", "receptions_l3", "carries_l3",
+    "carries_szn", "attempts_l3", "snap_pct_l3", "snap_pct_szn", "target_share_l3",
+    "air_yards_share_l3", "wopr_l3", "rec_air_yards_l3", "rz_targets_pg", "rz_carries_pg",
+    "adot", "tgt_depth_deep", "tgt_pass_type_screen",
+    # opponent
+    "def_vs_pos", "def_pass_epa", "def_run_epa", "def_cushion", "def_separation",
+    "player_separation", "def_blitz_rate", "def_pass_oe_faced",
+    # play-type matchups (player's usage x defense's weakness)
+    "matchup_depth", "matchup_pass_dir", "matchup_pass_type", "matchup_run_dir",
+    "matchup_run_gap", "qb_blitz_matchup",
+    # game script
+    "spread_team", "implied", "opp_implied", "total", "home", "team_pass_oe",
+    "team_trailing_boost", "team_plays_pg", "team_pass_att_pg", "script_pass",
+    # Vegas scaling of the player's own production
+    "vegas_ratio", "vegas_proj", "vegas_proj_l3",
+    # weather (strong wind hurts passing; rain)
+    "high_wind_x_pass", "precip",
+    # QB quality: this week's starter, his rating, change vs. recent QBs, and how an
+    # inexperienced QB handles a defense that blitzes, sacks and intercepts
+    "is_qb_starter", "qb_rating", "qb_rating_x_share", "qb_change_x_targets",
+    "qb_is_backup", "pressure_matchup", "starter_blitz_matchup", "qb_turnover_risk",
+    # role: usage rank within team + position (1 = top), plus the official depth chart
+    "is_role1", "is_role2", "is_role3", "role_rank", "depth_rank_filled",
+    *[f"is_{p}" for p in POSITIONS],
+]
+
+# Built and shown in the player menu, but not in the model yet: on weeks 5-11 they
+# didn't measurably improve accuracy (too few injured player-weeks to learn from).
+# Re-test with: python scripts/evaluate_models.py --groups
+OPTIONAL_GROUPS = {
+    "injuries": ["is_questionable", "practice_dnp", "practice_limited"],
+    "teammates": ["vacated_tgt_x_share", "vacated_car_x_share", "qb_out_x_pass",
+                  "returning_targets_pg", "returning_carries_pg"],
+    "weather_raw": ["indoor", "temp", "wind"],
+    "xfp": ["xfp_szn", "xfp_l3", "xfp_rz_pg", "xfp_vegas", "points_over_xfp"],
+}
+
+COLUMNS = ["player_id", "player_name", "position", "team", "opp", "games",
+           "points_l3", "projection"]
+
+
+def _make_model(kind: str):
+    if kind == "lgbm":
+        return lgb.LGBMRegressor(
+            n_estimators=400, learning_rate=0.03, num_leaves=15, min_child_samples=40,
+            subsample=0.8, subsample_freq=1, colsample_bytree=0.7, reg_lambda=5.0,
+            verbose=-1, random_state=0,
+        )
+    if kind == "ridge":
+        return make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
+                             RidgeCV(alphas=np.logspace(-1, 3, 20)))
+    raise ValueError(f"unknown model kind: {kind}")
+
+
+class MatchupModel:
+    """Builds features once, then projects any week by training on earlier weeks."""
+
+    def __init__(self, conn: sqlite3.Connection, season: int = SEASON, kind: str = "ridge",
+                 features: list[str] | None = None, frame: pd.DataFrame | None = None,
+                 returning_adj: float = 1.0, calibrate: bool = True,
+                 usage_anchor: float = 0.25, train_max_role: int | None = 3,
+                 calib_max_role: int | None = None):
+        """`returning_adj` scales the fixed returning-teammate rule (0 turns it off).
+        `calibrate` applies the usage calibration to non-QBs (see `_calibration`).
+        `usage_anchor` is how far non-QB projections are pulled toward xFP (0 = off)."""
+        self.season, self.kind = season, kind
+        self.features = features or FEATURES
+        self.returning_adj = returning_adj
+        self.calibrate = calibrate
+        self.usage_anchor = usage_anchor
+        # focus on real roles: train / calibrate only on players at or above this
+        # team-position usage rank (None = everyone)
+        self.train_max_role = train_max_role
+        self.calib_max_role = calib_max_role
+        self.frame = build(conn, season) if frame is None else frame
+        self.last_model = None
+        self._raw_cache: dict[int, pd.DataFrame] = {}
+
+    def training_rows(self, week: int) -> pd.DataFrame:
+        f = self.frame
+        rows = f[(f["week"] >= MIN_TRAIN_WEEK) & (f["week"] < week) & f["actual"].notna()]
+        if self.train_max_role and "role_rank" in rows:
+            rows = rows[rows["role_rank"] <= self.train_max_role]
+        return rows
+
+    def _raw(self, week: int) -> pd.DataFrame:
+        """Uncalibrated projections for `week`, trained on earlier weeks (cached)."""
+        if week in self._raw_cache:
+            return self._raw_cache[week]
+        train = self.training_rows(week)
+        out = self.frame[self.frame["week"] == week].copy()
+        if train.empty or out.empty:
+            return out.assign(projection=pd.Series(dtype=float))
+        model = _make_model(self.kind)
+        model.fit(train[self.features], train["actual"])
+        self.last_model = model
+        pred = model.predict(out[self.features])
+        # fixed rule (not learned): teammates returning from injury take back their share
+        if "returning_adj" in out:
+            pred = pred - self.returning_adj * out["returning_adj"].fillna(0).to_numpy()
+        out["projection"] = np.clip(pred, 0, None)
+        self._raw_cache[week] = out
+        return out
+
+    def _calibration(self, week: int) -> tuple[float, float] | None:
+        """(a, b) so that actual ~ a + b * projection, for non-QBs, from past weeks.
+
+        The model pulls everyone toward the middle (backups too high, workhorses too
+        low); fitting the model's own past out-of-sample misses spreads projections
+        back out. Only weeks before `week` are used. QBs score on a different scale and
+        are left alone.
+        """
+        past = [self._raw(w) for w in range(MIN_TRAIN_WEEK + 1, week)]
+        past = pd.concat(past) if past else pd.DataFrame()
+        if past.empty:
+            return None
+        past = past[past["actual"].notna() & (past["position"] != "QB")]
+        if self.calib_max_role and "role_rank" in past:
+            past = past[past["role_rank"] <= self.calib_max_role]
+        if len(past) < 200:
+            return None
+        b, a = np.polyfit(past["projection"], past["actual"], 1)
+        return a, b
+
+    def project(self, conn: sqlite3.Connection | None = None, week: int = 0,
+                season: int | None = None) -> pd.DataFrame:
+        """Same shape as baseline.project, plus opp and the baseline (points_l3)."""
+        out = self._raw(week)
+        if out.empty or out["projection"].isna().all():
+            return pd.DataFrame(columns=COLUMNS)
+        out = out.copy()
+        non_qb = out["position"] != "QB"
+        cal = self._calibration(week) if self.calibrate else None
+        if cal is not None:
+            a, b = cal
+            out.loc[non_qb, "projection"] = np.clip(a + b * out.loc[non_qb, "projection"],
+                                                    0, None)
+        # usage anchor (fixed rule): pull non-QBs part of the way toward what their
+        # targets/carries are worth (xFP), so low-usage players can't project high
+        if self.usage_anchor and "xfp_l3" in out:
+            anchor = ((out["xfp_l3"] + out["xfp_szn"]) / 2
+                      * out["vegas_ratio"].fillna(1).clip(0.7, 1.3))
+            pull = non_qb & anchor.notna()
+            out.loc[pull, "projection"] = ((1 - self.usage_anchor) * out.loc[pull, "projection"]
+                                           + self.usage_anchor * anchor[pull])
+        out["projection"] = out["projection"].round(1)
+        out["games"] = out["games_played"]
+        extra = [c for c in ["xfp_l3", "xfp_szn", "xfp_rz_pg", "returning_adj", "depth_rank"]
+                 if c in out]
+        return out.sort_values("projection", ascending=False).reset_index(drop=True)[
+            COLUMNS + [c for c in FEATURES + extra if c not in COLUMNS]]
+
+    def importance(self, week: int, top: int = 15) -> pd.Series:
+        """Gain-based feature importance from a LightGBM fit on weeks before `week`."""
+        train = self.training_rows(week)
+        model = _make_model("lgbm").fit(train[FEATURES], train["actual"])
+        imp = pd.Series(model.booster_.feature_importance("gain"), index=FEATURES)
+        return (imp / imp.sum()).sort_values(ascending=False).head(top).round(3)

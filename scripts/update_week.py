@@ -7,6 +7,7 @@ import argparse
 from fantasy_projector import db
 from fantasy_projector.config import SEASON
 from fantasy_projector.ingest import nflverse
+from fantasy_projector.ingest.refresh import refresh_context
 
 
 def main() -> None:
@@ -31,7 +32,18 @@ def main() -> None:
 
         n_plays = db.write_weeks(conn, "plays", plays, args.season, weeks)
         n_pg = db.write_weeks(conn, "player_games", pg, args.season, weeks)
-        print(f"Week {args.week}: {n_plays} plays, {n_pg} player games; schedule refreshed.")
+        n_ch = db.write_weeks(conn, "charting", nflverse.fetch_charting(args.season, weeks),
+                              args.season, weeks)
+        n_ngs = db.write_weeks(conn, "ngs_receiving",
+                               nflverse.fetch_ngs_receiving(args.season, weeks),
+                               args.season, weeks)
+        print(f"Week {args.week}: {n_plays} plays, {n_pg} player games, {n_ch} charted plays, "
+              f"{n_ngs} NGS receivers; schedule refreshed.")
+        if n_ch == 0:
+            print("  (FTN charting not published for this week yet; rerun later.)")
+        counts = refresh_context(conn, args.season)
+        print("Injuries, rosters, weather refreshed: "
+              + ", ".join(f"{t} {n}" for t, n in counts.items()))
     finally:
         conn.close()
 
