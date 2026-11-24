@@ -1,0 +1,18 @@
+season: 2026
+db_path: data/fantasy.db
+min_train_week: 3            # first week used as a training row (needs 2 games of history)
+positions: [QB, RB, WR, TE]
+
+# League scoring (PPR by default). Update to match your Sleeper league.
+scoring:
+  pass_yd: 0.04
+  pass_td: 4
+  pass_int: -2
+  rush_yd: 0.1
+  rush_td: 6
+  rec: 1.0
+  rec_yd: 0.1
+  rec_td: 6
+  two_pt: 2
+  fumble_lost: -2
+  st_td: 6

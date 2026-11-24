@@ -1,6 +1,23 @@
-.venv/
+# Python
 __pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# Virtual environment
+.venv/
+
+# Secrets
 .env
+
+# Data
 data/*.db
+
+# Jupyter
 .ipynb_checkpoints/
+
+# macOS
 .DS_Store
+
+# Editor
+.vscode/
