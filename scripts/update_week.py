@@ -17,21 +17,23 @@ def main() -> None:
     weeks = [args.week]
 
     conn = db.get_conn()
-    db.create_schema(conn)
+    try:
+        db.create_schema(conn)
 
-    games = nflverse.fetch_games(args.season)
-    db.write_weeks(conn, "games", games, args.season, sorted(games["week"].unique().tolist()))
+        games = nflverse.fetch_games(args.season)
+        db.write_weeks(conn, "games", games, args.season, sorted(games["week"].unique().tolist()))
 
-    plays = nflverse.fetch_plays(args.season, weeks)
-    pg = nflverse.fetch_player_games(args.season, weeks)
-    if plays.empty:
-        print(f"No plays found for week {args.week} yet; nflverse may not have published it.")
-        return
+        plays = nflverse.fetch_plays(args.season, weeks)
+        pg = nflverse.fetch_player_games(args.season, weeks)
+        if plays.empty:
+            print(f"No plays found for week {args.week} yet; nflverse may not have published it.")
+            return
 
-    n_plays = db.write_weeks(conn, "plays", plays, args.season, weeks)
-    n_pg = db.write_weeks(conn, "player_games", pg, args.season, weeks)
-    print(f"Week {args.week}: {n_plays} plays, {n_pg} player games; schedule refreshed.")
-    conn.close()
+        n_plays = db.write_weeks(conn, "plays", plays, args.season, weeks)
+        n_pg = db.write_weeks(conn, "player_games", pg, args.season, weeks)
+        print(f"Week {args.week}: {n_plays} plays, {n_pg} player games; schedule refreshed.")
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":
