@@ -14,6 +14,7 @@ from sklearn.preprocessing import StandardScaler
 
 from fantasy_projector.config import MIN_TRAIN_WEEK, POSITIONS, SEASON
 from fantasy_projector.features.build import build
+from fantasy_projector.features.history import PREV_FEATURES, ROLE_FEATURES
 
 FEATURES = [
     # recent usage and production
@@ -22,8 +23,9 @@ FEATURES = [
     "carries_szn", "attempts_l3", "snap_pct_l3", "snap_pct_szn", "target_share_l3",
     "air_yards_share_l3", "wopr_l3", "rec_air_yards_l3", "rz_targets_pg", "rz_carries_pg",
     "adot", "tgt_depth_deep", "tgt_pass_type_screen",
-    # opponent
-    "def_vs_pos", "def_pass_epa", "def_run_epa", "def_cushion", "def_separation",
+    # opponent (overall strength -- def_vs_pos, pass/run EPA allowed -- is applied as a
+    # separate direction-locked matchup adjustment instead; see project())
+    "def_cushion", "def_separation",
     "player_separation", "def_blitz_rate", "def_pass_oe_faced",
     # play-type matchups (player's usage x defense's weakness)
     "matchup_depth", "matchup_pass_dir", "matchup_pass_type", "matchup_run_dir",
@@ -41,6 +43,9 @@ FEATURES = [
     "qb_is_backup", "pressure_matchup", "starter_blitz_matchup", "qb_turnover_risk",
     # role: usage rank within team + position (1 = top), plus the official depth chart
     "is_role1", "is_role2", "is_role3", "role_rank", "depth_rank_filled",
+    # prior-season history (config: prior_seasons), plus a role-aware version: past
+    # efficiency x this season's volume, and how similar his role is to before
+    *PREV_FEATURES, *ROLE_FEATURES,
     *[f"is_{p}" for p in POSITIONS],
 ]
 
@@ -53,6 +58,9 @@ OPTIONAL_GROUPS = {
                   "returning_targets_pg", "returning_carries_pg"],
     "weather_raw": ["indoor", "temp", "wind"],
     "xfp": ["xfp_szn", "xfp_l3", "xfp_rz_pg", "xfp_vegas", "points_over_xfp"],
+    # as regular model inputs these got backwards weights; they're used via the
+    # matchup adjustment instead
+    "opp_strength": ["def_vs_pos", "def_pass_epa", "def_run_epa"],
 }
 
 COLUMNS = ["player_id", "player_name", "position", "team", "opp", "games",
@@ -79,7 +87,8 @@ class MatchupModel:
                  features: list[str] | None = None, frame: pd.DataFrame | None = None,
                  returning_adj: float = 1.0, calibrate: bool = True,
                  usage_anchor: float = 0.25, train_max_role: int | None = 3,
-                 calib_max_role: int | None = None):
+                 calib_max_role: int | None = None, matchup_adj: bool = True,
+                 anchor_eff_games: float | None = None):
         """`returning_adj` scales the fixed returning-teammate rule (0 turns it off).
         `calibrate` applies the usage calibration to non-QBs (see `_calibration`).
         `usage_anchor` is how far non-QB projections are pulled toward xFP (0 = off)."""
@@ -93,8 +102,12 @@ class MatchupModel:
         self.train_max_role = train_max_role
         self.calib_max_role = calib_max_role
         self.frame = build(conn, season) if frame is None else frame
+        self.matchup_adj = matchup_adj
+        # efficiency credit in the usage anchor: games needed for half credit (None = off)
+        self.anchor_eff_games = anchor_eff_games
         self.last_model = None
         self._raw_cache: dict[int, pd.DataFrame] = {}
+        self._adj_cache: dict[int, pd.DataFrame] = {}
 
     def training_rows(self, week: int) -> pd.DataFrame:
         f = self.frame
@@ -142,12 +155,14 @@ class MatchupModel:
         b, a = np.polyfit(past["projection"], past["actual"], 1)
         return a, b
 
-    def project(self, conn: sqlite3.Connection | None = None, week: int = 0,
-                season: int | None = None) -> pd.DataFrame:
-        """Same shape as baseline.project, plus opp and the baseline (points_l3)."""
+    def _adjusted(self, week: int) -> pd.DataFrame:
+        """Projections after calibration and usage anchor, before the matchup
+        adjustment (cached, unrounded)."""
+        if week in self._adj_cache:
+            return self._adj_cache[week]
         out = self._raw(week)
         if out.empty or out["projection"].isna().all():
-            return pd.DataFrame(columns=COLUMNS)
+            return out
         out = out.copy()
         non_qb = out["position"] != "QB"
         cal = self._calibration(week) if self.calibrate else None
@@ -158,15 +173,62 @@ class MatchupModel:
         # usage anchor (fixed rule): pull non-QBs part of the way toward what their
         # targets/carries are worth (xFP), so low-usage players can't project high
         if self.usage_anchor and "xfp_l3" in out:
-            anchor = ((out["xfp_l3"] + out["xfp_szn"]) / 2
-                      * out["vegas_ratio"].fillna(1).clip(0.7, 1.3))
+            xfp = (out["xfp_l3"] + out["xfp_szn"]) / 2
+            if self.anchor_eff_games:
+                # some players reliably beat (or miss) what their usage is worth --
+                # gadget players with big runs after the catch, or receivers stuck with
+                # an inaccurate QB. Credit that efficiency, more as games back it up.
+                gp = out["games_played"]
+                eff = (out["points_szn"] - out["xfp_szn"]).fillna(0)
+                xfp = xfp + eff * gp / (gp + self.anchor_eff_games)
+            anchor = xfp * out["vegas_ratio"].fillna(1).clip(0.7, 1.3)
             pull = non_qb & anchor.notna()
             out.loc[pull, "projection"] = ((1 - self.usage_anchor) * out.loc[pull, "projection"]
                                            + self.usage_anchor * anchor[pull])
+        self._adj_cache[week] = out
+        return out
+
+    def _matchup_slopes(self, week: int) -> dict[str, float]:
+        """Per position: points per point of `def_vs_pos`, learned from past misses.
+
+        Fits (actual - projection) ~ def_vs_pos on weeks before `week` (role 1-3
+        players), and keeps the slope between 0 and 1 so a tough defense can only lower
+        a projection and the adjustment can't exceed the defense's own track record.
+        """
+        past = [self._adjusted(w) for w in range(MIN_TRAIN_WEEK + 1, week)]
+        past = pd.concat(past) if past else pd.DataFrame()
+        slopes = {}
+        if past.empty or "def_vs_pos" not in past:
+            return slopes
+        past = past[past["actual"].notna() & (past["role_rank"] <= 3)]
+        for pos, g in past.groupby("position"):
+            tough = g["def_vs_pos"].clip(upper=0)
+            if len(g) >= 100 and tough.std() > 0:
+                slope = np.polyfit(tough, g["actual"] - g["projection"], 1)[0]
+                slopes[pos] = float(np.clip(slope, 0, 1))
+        return slopes
+
+    def project(self, conn: sqlite3.Connection | None = None, week: int = 0,
+                season: int | None = None) -> pd.DataFrame:
+        """Same shape as baseline.project, plus opp and the baseline (points_l3)."""
+        out = self._adjusted(week)
+        if out.empty or out["projection"].isna().all():
+            return pd.DataFrame(columns=COLUMNS)
+        out = out.copy()
+        # matchup adjustment: how players at this position have done vs. this defense,
+        # weighted by how much that has actually predicted misses in past weeks. Tough
+        # defenses only: shutting down good players week after week is a skill, while a
+        # "soft" record is often one blowout or garbage time and didn't carry forward.
+        out["matchup_adj"] = 0.0
+        if self.matchup_adj:
+            slopes = self._matchup_slopes(week)
+            out["matchup_adj"] = (out["position"].map(slopes).fillna(0)
+                                  * out["def_vs_pos"].fillna(0).clip(upper=0))
+            out["projection"] = np.clip(out["projection"] + out["matchup_adj"], 0, None)
         out["projection"] = out["projection"].round(1)
         out["games"] = out["games_played"]
-        extra = [c for c in ["xfp_l3", "xfp_szn", "xfp_rz_pg", "returning_adj", "depth_rank"]
-                 if c in out]
+        extra = [c for c in ["xfp_l3", "xfp_szn", "xfp_rz_pg", "returning_adj", "depth_rank",
+                             "matchup_adj", "def_vs_pos"] if c in out]
         return out.sort_values("projection", ascending=False).reset_index(drop=True)[
             COLUMNS + [c for c in FEATURES + extra if c not in COLUMNS]]
 

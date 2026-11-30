@@ -61,6 +61,15 @@ def matchup_lines(r: pd.Series, week_rows: pd.DataFrame,
         dc = (f"; depth chart lists {r.position}{int(r.depth_rank)}"
               if pd.notna(r.get("depth_rank")) and r.depth_rank != r.role_rank else "")
         lines.append(f"Role: {r.team} {r.position}{int(r.role_rank)} by usage{dc}")
+    if r.get("has_prev") == 1:
+        lines.append(f"History: {r.prev_ppg:.1f} pts/game over {int(r.prev_games)} games in "
+                     f"prior seasons ({r.points_szn:.1f} this season)")
+        if r.role_similarity < 0.5:
+            bigger = "bigger" if r.prev_ppg_role_adj > r.prev_ppg else "smaller"
+            lines.append(f"  Role changed ({bigger} role now, similarity {r.role_similarity:.2f}): "
+                         f"his past efficiency at today's volume = {r.prev_ppg_role_adj:.1f} pts/game")
+    elif "has_prev" in r:
+        lines.append("History: no prior-season games (rookie or new to the league)")
     if r.position != "QB" and pd.notna(r.get("xfp_l3")):
         luck = r.points_szn - r.xfp_szn
         trend = ("running hot, likely to cool off" if luck > 2
@@ -71,8 +80,10 @@ def matchup_lines(r: pd.Series, week_rows: pd.DataFrame,
 
     by_def = week_rows[week_rows["position"] == r.position].groupby("opp")["def_vs_pos"].first()
     rank = int((by_def > r.def_vs_pos).sum()) + 1
+    adj = r.get("matchup_adj", 0)
+    adj_note = f" -> projection {adj:+.1f} pts" if pd.notna(adj) and abs(adj) >= 0.05 else ""
     lines.append(f"{r.opp} vs {r.position}s: {r.def_vs_pos:+.1f} pts vs. what players usually "
-                 f"score (#{rank} of {len(by_def)} most generous)")
+                 f"score (#{rank} of {len(by_def)} most generous){adj_note}")
 
     if r.position == "QB":
         lines.append(f"{r.opp} pass D: {r.def_pass_epa:+.3f} EPA/dropback vs avg "
@@ -144,23 +155,6 @@ def matchup_lines(r: pd.Series, week_rows: pd.DataFrame,
     return lines
 
 
-def unavailable_reason(conn, player_id: str, season: int, week: int) -> str | None:
-    """Why a player has no projection: injury report or roster status for the week."""
-    inj = db.read_sql(conn, "SELECT report_status, injury FROM injuries "
-                            "WHERE player_id = ? AND season = ? AND week = ?",
-                      [player_id, season, week])
-    if not inj.empty and inj.iloc[0].report_status == "Out":
-        return f"ruled OUT ({inj.iloc[0].injury or 'injury'})"
-    ros = db.read_sql(conn, "SELECT status FROM roster_status "
-                            "WHERE player_id = ? AND season = ? AND week = ?",
-                      [player_id, season, week])
-    labels = {"RES": "on injured reserve", "INA": "inactive", "CUT": "released",
-              "DEV": "on the practice squad", "RET": "retired"}
-    if not ros.empty and ros.iloc[0].status in labels:
-        return labels[ros.iloc[0].status]
-    return None
-
-
 def show_player(conn, player: pd.Series, week: int, season: int, n_games: int,
                 projections: pd.DataFrame, week_rows: pd.DataFrame) -> None:
     log = players.game_log(conn, player.player_id, season)
@@ -170,7 +164,8 @@ def show_player(conn, player: pd.Series, week: int, season: int, n_games: int,
     proj = projections[projections["player_id"] == player.player_id]
     mrow = week_rows[week_rows["player_id"] == player.player_id]
     playing = baseline.teams_playing(conn, season, week)
-    reason = unavailable_reason(conn, player.player_id, season, week) if mrow.empty else None
+    reason = (players.unavailable_reason(conn, player.player_id, season, week)
+              if mrow.empty else None)
     if not mrow.empty and pd.notna(mrow.iloc[0].get("projection")):
         print(f"Week {week} projection: {mrow.iloc[0].projection:.1f} pts (matchup model)")
     if reason:
@@ -229,7 +224,7 @@ def main() -> None:
         print("Building matchup features...")
         model = MatchupModel(conn, args.season)
         week_rows = model.frame[model.frame["week"] == week].merge(
-            model.project(conn, week, args.season)[["player_id", "projection"]],
+            model.project(conn, week, args.season)[["player_id", "projection", "matchup_adj"]],
             on="player_id", how="left")
 
         print(f"Player lookup: {args.season}, projecting week {week}. Type q to quit.")

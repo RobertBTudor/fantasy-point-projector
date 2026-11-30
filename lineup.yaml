@@ -1,0 +1,17 @@
+# My lineup. Names are matched like the player menu search (case and punctuation
+# don't matter). Run: python scripts/my_lineup.py --week 12
+starters:
+  - Tyler Shough
+  - Kyren Williams
+  - Javonte Williams
+  - Caleb Douglas
+  - Deebo Samuel
+  - Brock Bowers
+  - Blake Corum
+  - Jaylen Waddle
+
+bench:
+  - Devaughn Vele
+  - Rico Dowdle
+  - A.J. Brown
+  - Tre Tucker

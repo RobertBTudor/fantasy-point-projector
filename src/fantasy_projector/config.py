@@ -11,6 +11,7 @@ with open(ROOT / "config.yaml") as f:
     _cfg = yaml.safe_load(f)
 
 SEASON: int = _cfg["season"]
+PRIOR_SEASONS: list[int] = _cfg.get("prior_seasons", [])
 DB_PATH: Path = ROOT / _cfg["db_path"]
 MIN_TRAIN_WEEK: int = _cfg["min_train_week"]
 POSITIONS: list[str] = _cfg["positions"]

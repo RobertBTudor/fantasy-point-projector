@@ -3,9 +3,23 @@
 Usage: python scripts/load_season.py
 """
 from fantasy_projector import db
-from fantasy_projector.config import SEASON
+from fantasy_projector.config import PRIOR_SEASONS, SEASON
 from fantasy_projector.ingest import nflverse
 from fantasy_projector.ingest.refresh import refresh_context
+
+
+def load_prior_seasons(conn, force: bool = False) -> None:
+    """Player stat lines for config.prior_seasons (history features). Loaded once:
+    past seasons don't change, so a season already in the database is skipped."""
+    for season in PRIOR_SEASONS:
+        have = db.read_sql(conn, "SELECT COUNT(*) AS n FROM player_games WHERE season = ?",
+                           [season])["n"].iloc[0]
+        if have and not force:
+            print(f"player_games {season}: already loaded ({have} rows)")
+            continue
+        pg = nflverse.fetch_player_games(season)
+        weeks = sorted(pg["week"].unique().tolist())
+        print(f"player_games {season}: {db.write_weeks(conn, 'player_games', pg, season, weeks)} rows")
 
 
 def main() -> None:
@@ -31,6 +45,8 @@ def main() -> None:
 
     for table, n in refresh_context(conn, SEASON).items():
         print(f"{table + ':':14s}{n:>6} rows")
+
+    load_prior_seasons(conn)
 
     conn.close()
 

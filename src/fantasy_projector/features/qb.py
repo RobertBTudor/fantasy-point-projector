@@ -107,9 +107,12 @@ def team_qb_features(depth: pd.DataFrame, plays: pd.DataFrame, week: int,
     # 1.0 with no dropbacks, 0.5 at K dropbacks, ~0.2 for a full-season starter
     out["qb_inexperience"] = K / (out["qb_dropbacks"] + K)
     out["qb_change"] = out["qb_rating"] - recent_rating.reindex(out.index)
+    # vs. the QBs behind the team's whole season (season averages were built with them)
+    season = db_plays.assign(rating=db_plays["qb"].map(r["qb_rating"]))
+    out["qb_change_szn"] = out["qb_rating"] - season.groupby("posteam")["rating"].mean()
     # starter's EPA when blitzed vs. not (from roles.qb_vs_blitz), 0 if unknown
     blitz = roles.qb_vs_blitz(plays)
     out["starter_blitz_diff"] = out["starter_qb"].map(blitz).fillna(0)
     return out[["starter_qb", "qb_rating", "qb_epa_raw", "qb_dropbacks", "qb_is_backup",
-                "qb_inexperience", "qb_change", "qb_sack_rate", "qb_int_rate",
-                "starter_blitz_diff"]]
+                "qb_inexperience", "qb_change", "qb_change_szn", "qb_sack_rate",
+                "qb_int_rate", "starter_blitz_diff"]]

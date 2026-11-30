@@ -116,6 +116,38 @@ def test_qb_rating_starts_backups_at_backup_average():
     assert r.loc["star", "qb_rating"] > 0.1
 
 
+def test_history_averages_and_rookie_fallback():
+    from fantasy_projector.features import history
+    prior = pd.DataFrame([
+        {"player_id": pid, "position": "WR", "season": 2025, "week": w, "receptions": rec,
+         "rec_yards": rec * 10, "rec_tds": 0, "targets": tgt, "carries": 0, "attempts": 0,
+         "rush_yards": 0, "rush_tds": 0, "pass_yards": 0, "pass_tds": 0, "pass_ints": 0,
+         "two_pt": 0, "fumbles_lost": 0, "st_tds": 0, "snap_pct": 0.8}
+        for w in range(1, 17)
+        # vet: same role as now; backup: was a low-volume rookie (2 targets/game)
+        for pid, tgt, rec in [("vet", 8, 5), ("backup", 2, 1)]])
+    h = history.prior_averages(prior)
+    assert h.loc["vet", "prev_ppg"] == pytest.approx(10.0)  # 5 catches + 50 yds (PPR)
+    assert h.loc["vet", "prev_games"] == 16
+    rows = pd.DataFrame([
+        {"player_id": pid, "position": "WR", "points_szn": pts, "targets_szn": tgt,
+         "carries_szn": 0, "attempts_szn": 0, "snap_pct_szn": 0.9, "points_std": 3.0,
+         "games_played": 6}
+        for pid, pts, tgt in [("vet", 14.0, 8), ("rookie", 7.0, 4), ("backup", 12.0, 8)]])
+    out = history.add_history(rows, h).set_index("player_id")
+    assert out.loc["vet", "has_prev"] == 1 and out.loc["rookie", "has_prev"] == 0
+    assert out.loc["rookie", "prev_ppg"] == 7.0  # no history: falls back to this season
+    # 6 games this season = equal weight with history
+    assert out.loc["vet", "blend_ppg"] == pytest.approx((14.0 + 10.0) / 2)
+    # same volume as before -> similar role; 2 -> 8 targets/game -> very different role
+    assert out.loc["vet", "role_similarity"] == pytest.approx(1.0)
+    assert out.loc["backup", "role_similarity"] == pytest.approx(0.25)
+    # his old 2.0 pts/game came on 2 targets; at today's 8 targets his history is worth
+    # much more (efficiency x current volume), not his old low totals
+    assert out.loc["backup", "prev_ppg"] == pytest.approx(2.0)
+    assert out.loc["backup", "prev_ppg_role_adj"] > 6.0
+
+
 def test_vs_position_shrinks_small_samples():
     res = pd.DataFrame({"opp": ["X"] * 2 + ["Y"] * 30, "position": "WR",
                         "resid": [10.0] * 2 + [10.0] * 30})

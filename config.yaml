@@ -1,4 +1,5 @@
 season: 2026
+prior_seasons: [2024, 2025]  # per-player history used as features (loaded once by load_season.py)
 db_path: data/fantasy.db
 min_train_week: 3            # first week used as a training row (needs 2 games of history)
 positions: [QB, RB, WR, TE]

@@ -62,6 +62,8 @@ pytest
   (this week's depth-chart starter rated by EPA/dropback, with backups starting from the
   backup average; inexperienced QBs vs. defenses that blitz, sack and intercept).
 - Players ruled Out, on IR, or inactive are dropped; traded players move to their new team.
+- Prior seasons (`prior_seasons` in config.yaml, default 2024-2025) add each player's
+  history: points per game, usage, yards per touch. Rookies fall back to this season.
 
 Man/zone coverage and route data aren't published for 2026, so FTN charting and Next Gen Stats
 stand in for them.

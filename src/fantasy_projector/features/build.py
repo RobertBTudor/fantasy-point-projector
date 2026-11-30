@@ -9,8 +9,9 @@ import sqlite3
 import pandas as pd
 
 from fantasy_projector import db
-from fantasy_projector.config import POSITIONS, SCORING, SEASON
-from fantasy_projector.features import availability, defense, qb, roles, rolling, tendencies
+from fantasy_projector.config import POSITIONS, PRIOR_SEASONS, SCORING, SEASON
+from fantasy_projector.features import (availability, defense, history, qb, roles, rolling,
+                                        tendencies)
 from fantasy_projector.scoring import fantasy_points
 
 # (player share prefix, defense delta prefix, buckets, matchup feature name)
@@ -40,9 +41,13 @@ def load(conn: sqlite3.Connection, season: int = SEASON) -> dict[str, pd.DataFra
     depth = db.read_sql(conn, "SELECT * FROM qb_depth WHERE season = ?", [season])
     depth_chart = db.read_sql(conn, "SELECT week, player_id, depth_rank FROM depth_chart "
                                     "WHERE season = ?", [season])
+    prior = [s for s in PRIOR_SEASONS if s < season]
+    prior_pg = (db.read_sql(conn, f"SELECT * FROM player_games WHERE season IN "
+                                  f"({','.join('?' * len(prior))})", prior)
+                if prior else pd.DataFrame())
     return {"pg": pg, "plays": roles.label_plays(plays), "games": games, "ngs": ngs,
             "injuries": injuries, "rosters": rosters, "weather": weather, "qb_depth": depth,
-            "depth_chart": depth_chart}
+            "depth_chart": depth_chart, "history": history.prior_averages(prior_pg)}
 
 
 def candidates(pg_prior: pd.DataFrame, games: pd.DataFrame, week: int,
@@ -83,7 +88,7 @@ def _matchups(rows: pd.DataFrame) -> pd.DataFrame:
     # QB quality. For QBs: is he this week's starter? For pass catchers: the starter's
     # quality times how much of the passing game runs through them.
     if "starter_qb" not in rows:
-        for col in ["starter_qb", "qb_rating", "qb_inexperience", "qb_change",
+        for col in ["starter_qb", "qb_rating", "qb_inexperience", "qb_change", "qb_change_szn",
                     "qb_sack_rate", "qb_int_rate", "starter_blitz_diff", "qb_is_backup"]:
             rows[col] = float("nan")
     rows["is_qb_starter"] = ((rows["position"] == "QB")
@@ -92,6 +97,8 @@ def _matchups(rows: pd.DataFrame) -> pd.DataFrame:
                                                           rows["is_qb_starter"])
     rows["qb_rating_x_share"] = rows["qb_rating"] * pass_share
     rows["qb_change_x_targets"] = rows["qb_change"].fillna(0) * rows["targets_l3"].fillna(0)
+    rows["qb_change_szn_x_targets"] = (rows["qb_change_szn"].fillna(0)
+                                       * rows["targets_szn"].fillna(0))
     # inexperienced QBs vs. defenses that blitz, sack and pick it off
     rows["pressure_matchup"] = rows["qb_inexperience"] * (
         rows["def_blitz_rate"].fillna(0) + rows["def_sack_rate"].fillna(0)
@@ -193,6 +200,7 @@ def features_for_week(data: dict[str, pd.DataFrame], week: int,
     rows["def_vs_pos"] = rows["def_vs_pos"].fillna(0)
 
     recently_out = availability.recently_unavailable(data["injuries"], data["rosters"], week)
+    rows = history.add_history(rows, data["history"])
     rows = rows.copy()  # defragment after the many merges
     rows["was_injured"] = rows["player_id"].isin(
         availability.recently_unavailable(data["injuries"], data["rosters"], week,
