@@ -50,6 +50,8 @@ def notes(r: pd.Series) -> str:
         out.append(f"tough D {r.matchup_adj:+.1f}")
     if pd.notna(r.get("returning_adj")) and r.returning_adj >= 0.5:
         out.append(f"teammate back -{r.returning_adj:.1f}")
+    if pd.notna(r.get("vacated_adj")) and r.vacated_adj >= 0.5:
+        out.append(f"teammate out +{r.vacated_adj:.1f}")
     if r.get("qb_is_backup") == 1 and r.position != "QB":
         out.append("backup QB")
     if pd.notna(r.get("wind")) and r.wind >= 15 and r.position != "RB":
@@ -96,6 +98,7 @@ def main() -> None:
                     r = pd.concat([frame.loc[p.player_id], r[~r.index.isin(frame.columns)]])
                     r["projection"] = proj.loc[p.player_id, "projection"]
                     r["matchup_adj"] = proj.loc[p.player_id, "matchup_adj"]
+                    r["vacated_adj"] = proj.loc[p.player_id, "vacated_adj"]
                 mine = proj.loc[p.player_id, "note"]
                 row.update({"role": f"{r.position}{int(r.role_rank)}", "opp": r.opp,
                             "floor": proj.loc[p.player_id, "floor"], "proj": r.projection,

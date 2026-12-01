@@ -75,6 +75,60 @@ def test_returning_star_takes_targets_back_from_teammates():
     assert adj[1] == 0 and adj[2] == 0  # the returning player and QBs aren't adjusted
 
 
+def test_flag_games_a_player_left_early():
+    def g(pid, week, snap):
+        return {"player_id": pid, "team": "NE", "week": week, "snap_pct": snap}
+    pg = pd.DataFrame(
+        [g("qb", w, 1.0) for w in (1, 2, 3)] + [g("qb", 4, 0.17)]          # hurt early
+        + [g("wr", w, 0.8) for w in (1, 2, 3)] + [g("wr", 4, 0.5)]          # 62% of usual
+        + [g("te", w, 0.8) for w in (1, 2, 3)] + [g("te", 4, 0.1)]          # benched, not hurt
+        + [g("rb", w, 0.7) for w in (1, 2, 3)] + [g("rb", 4, 0.1)])         # pulled for fumble
+
+    def flagged(injuries, fumbles=None):
+        f = availability.flag_partial_games(pg, injuries, fumbles=fumbles)
+        return set(zip(pg.loc[f, "player_id"], pg.loc[f, "week"]))
+
+    # next week's report is out: only players on it count as hurt
+    report = pd.DataFrame([
+        {"player_id": "qb", "week": 5, "report_status": "Out", "practice_status": "DNP"},
+        {"player_id": "wr", "week": 5, "report_status": None, "practice_status": "Limited"},
+        {"player_id": "x", "week": 5, "report_status": None, "practice_status": "Full"}])
+    done = flagged(report)
+    assert ("qb", 4) in done and ("wr", 4) in done
+    assert ("te", 4) not in done       # very low snaps but not on the report: real game
+    # report not out yet: very low snaps count provisionally, unless he lost a fumble
+    early = flagged(pd.DataFrame(columns=["player_id", "week", "report_status",
+                                          "practice_status"]), fumbles={("rb", 4)})
+    assert ("qb", 4) in early and ("te", 4) in early
+    assert ("rb", 4) not in early      # fumbled: likely benched, not hurt
+    assert ("wr", 4) not in early      # 62% isn't low enough to assume an injury
+
+
+def test_backups_inherit_out_starters_workload():
+    scoring = {"rec": 1.0, "rec_yd": 0.1, "rec_td": 6, "rush_yd": 0.1, "rush_td": 6}
+    pg = pd.DataFrame([
+        {**_pg(pid, "KC", "RB", w, carries=c), "receptions": 0, "rec_yards": 0, "rec_tds": 0,
+         "rush_yards": c * 5, "rush_tds": 0}
+        for w in (1, 2) for pid, c in [("rb1", 18), ("rb2", 6), ("rb3", 2)]])
+    usage = rolling.usage(pg, 3)
+    # rb1 is out this week; rb2 and rb3 are available
+    rows = pd.DataFrame([
+        {"player_id": pid, "team": "KC", "position": "RB", "is_doubtful": 0,
+         "targets_l3": 0.0, "carries_l3": c} for pid, c in [("rb2", 6.0), ("rb3", 2.0)]])
+    gain = availability.vacated_gain(rows, usage, pg, scoring)
+    # rb1's 18 carries split 6:2 -> rb2 +13.5, rb3 +4.5, at 0.5 pts/carry (5 yds x 0.1)
+    assert gain.iloc[0] == pytest.approx(13.5 * 0.5)
+    assert gain.iloc[1] == pytest.approx(4.5 * 0.5)
+    # if rb1 has been out for the team's last 3 games, there's nothing new to inherit
+    pg_long = pd.concat([pg, *[pd.DataFrame([{**_pg(pid, "KC", "RB", w, carries=c),
+                                              "receptions": 0, "rec_yards": 0, "rec_tds": 0,
+                                              "rush_yards": c * 5, "rush_tds": 0}
+                                             for pid, c in [("rb2", 6), ("rb3", 2)]])
+                                for w in (3, 4, 5)]])
+    gain = availability.vacated_gain(rows, rolling.usage(pg_long, 6), pg_long, scoring)
+    assert gain.sum() == 0
+
+
 def test_vacated_opportunity_goes_to_team():
     status = _status([
         {"player_id": "wr1", "week": 3, "report_status": "Out", "practice_status": "DNP"},

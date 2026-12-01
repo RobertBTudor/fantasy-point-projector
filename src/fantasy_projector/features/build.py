@@ -145,8 +145,25 @@ def _matchups(rows: pd.DataFrame) -> pd.DataFrame:
     return rows
 
 
+def partial_games_before(data: dict[str, pd.DataFrame], week: int) -> set[tuple[str, int]]:
+    """(player_id, week) of games before `week` that a player left early, judged only
+    from games before `week` and injury reports published by `week`'s kickoff."""
+    pg = data["pg"][data["pg"]["week"] < week]
+    if pg.empty:
+        return set()
+    inj = data["injuries"][data["injuries"]["week"] <= week]
+    ros = data["rosters"][data["rosters"]["week"] <= week]
+    plays = data["plays"][(data["plays"]["week"] < week) & (data["plays"]["fumble_lost"] == 1)]
+    fumbles = (set(zip(plays["rusher_id"].dropna(), plays.loc[plays["rusher_id"].notna(), "week"]))
+               | set(zip(plays["receiver_id"].dropna(),
+                         plays.loc[plays["receiver_id"].notna(), "week"])))
+    flags = availability.flag_partial_games(pg, inj, ros, fumbles)
+    return set(zip(pg.loc[flags, "player_id"], pg.loc[flags, "week"]))
+
+
 def features_for_week(data: dict[str, pd.DataFrame], week: int,
-                      residuals: pd.DataFrame) -> pd.DataFrame:
+                      residuals: pd.DataFrame,
+                      left_early: set[tuple[str, int]] | None = None) -> pd.DataFrame:
     pg = data["pg"][data["pg"]["week"] < week]
     plays = data["plays"][data["plays"]["week"] < week]
     ngs = data["ngs"][data["ngs"]["week"] < week]
@@ -159,7 +176,12 @@ def features_for_week(data: dict[str, pd.DataFrame], week: int,
     if rows.empty:
         return rows
 
-    use = rolling.usage(pg, week)
+    # a game he left early (injury) is skipped like a missed game, not averaged in
+    if left_early:
+        full = [(p, w) not in left_early for p, w in zip(pg["player_id"], pg["week"])]
+        use = rolling.usage(pg[full], week)
+    else:
+        use = rolling.usage(pg, week)
     qb_ids = set(rows.loc[rows["position"] == "QB", "player_id"])
     recv, thrown = roles.pass_profile(plays, "receiver_id"), roles.pass_profile(plays, "passer_id")
     pass_prof = pd.concat([thrown[thrown.index.isin(qb_ids)], recv[~recv.index.isin(qb_ids)]])
@@ -220,6 +242,7 @@ def features_for_week(data: dict[str, pd.DataFrame], week: int,
     rows["returning_targets_pg"] -= rows["targets_szn"].fillna(0).where(own_return, 0)
     rows["returning_carries_pg"] -= rows["carries_szn"].fillna(0).where(own_return, 0)
     rows["returning_adj"] = availability.returning_adjustment(rows, pg, SCORING)
+    rows["vacated_gain"] = availability.vacated_gain(rows, use, pg, SCORING)
     return _matchups(rows)
 
 
@@ -233,13 +256,24 @@ def build(conn: sqlite3.Connection, season: int = SEASON) -> pd.DataFrame:
 
     built: list[pd.DataFrame] = []
     for week in range(2, last + 2):
+        # games a player left early (injury), as known before this week's kickoff:
+        # skipped in his averages, in defense ratings, and as training targets
+        left_early = partial_games_before(data, week)
+        if built:  # last week's games get their flag now, once, and keep it
+            b = built[-1]
+            b["partial"] = [int((p, w) in left_early) for p, w in zip(b["player_id"], b["week"])]
         prior = pd.concat(built) if built else pd.DataFrame()
-        residuals = (prior.assign(resid=prior["actual"] - prior["points_l3"])
-                     [["opp", "position", "resid"]] if not prior.empty else prior)
-        rows = features_for_week(data, week, residuals)
+        if not prior.empty:
+            keep = [(p, w) not in left_early for p, w in zip(prior["player_id"], prior["week"])]
+            residuals = (prior[keep].assign(resid=lambda d: d["actual"] - d["points_l3"])
+                         [["opp", "position", "resid"]])
+        else:
+            residuals = prior
+        rows = features_for_week(data, week, residuals, left_early)
         if rows.empty:
             continue
         idx = pd.MultiIndex.from_arrays([rows["player_id"], rows["week"]])
         rows["actual"] = actual.reindex(idx).to_numpy()
+        rows["partial"] = 0  # unknown until next week is projected
         built.append(rows)
     return pd.concat(built, ignore_index=True) if built else pd.DataFrame()

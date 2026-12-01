@@ -140,8 +140,10 @@ def matchup_lines(r: pd.Series, week_rows: pd.DataFrame,
                      f", practice: {r.practice_status if pd.notna(r.practice_status) else '-'}")
     if r.vacated_targets_pg > 0 or r.vacated_carries_pg > 0 or r.qb_out:
         qb = "; starting QB is OUT" if r.qb_out else ""
+        gain = r.get("vacated_adj", 0)
+        gain_note = f" -> projection raised {gain:.1f} pts" if pd.notna(gain) and gain >= 0.05 else ""
         lines.append(f"Teammates out: {r.vacated_targets_pg:.1f} targets and "
-                     f"{r.vacated_carries_pg:.1f} carries/game up for grabs{qb}")
+                     f"{r.vacated_carries_pg:.1f} carries/game up for grabs{qb}{gain_note}")
     if r.returning_targets_pg > 0.5 or r.returning_carries_pg > 0.5:
         adj = f" -> projection lowered {r.returning_adj:.1f} pts" if r.returning_adj > 0.05 else ""
         lines.append(f"Teammates returning from injury: {r.returning_targets_pg:.1f} targets and "
@@ -232,7 +234,7 @@ def main() -> None:
         model = MatchupModel(conn, args.season)
         week_rows = model.frame[model.frame["week"] == week].merge(
             manual_notes.apply(model.project_with_range(week), week)[
-                ["player_id", "projection", "matchup_adj", "floor", "ceiling",
+                ["player_id", "projection", "matchup_adj", "vacated_adj", "floor", "ceiling",
                  "model_projection", "note"]],
             on="player_id", how="left")
 

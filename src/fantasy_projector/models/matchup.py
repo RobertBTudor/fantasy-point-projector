@@ -89,7 +89,7 @@ class MatchupModel:
                  returning_adj: float = 1.0, calibrate: bool = True,
                  usage_anchor: float = 0.25, train_max_role: int | None = 3,
                  calib_max_role: int | None = None, matchup_adj: bool = True,
-                 anchor_eff_games: float | None = None):
+                 anchor_eff_games: float | None = None, vacated_eff: float = 0.3):
         """`returning_adj` scales the fixed returning-teammate rule (0 turns it off).
         `calibrate` applies the usage calibration to non-QBs (see `_calibration`).
         `usage_anchor` is how far non-QB projections are pulled toward xFP (0 = off)."""
@@ -106,6 +106,11 @@ class MatchupModel:
         self.matchup_adj = matchup_adj
         # efficiency credit in the usage anchor: games needed for half credit (None = off)
         self.anchor_eff_games = anchor_eff_games
+        # backups inheriting an out starter's workload, as a fraction of league-average
+        # value (0 = rule off). 0.3 tested best on weeks 5-12: the backup's promotion to
+        # RB1/WR1 in role_rank already captures much of the bump, and backups are less
+        # efficient, so only ~30% of the vacated workload's value is added on top.
+        self.vacated_eff = vacated_eff
         self.last_model = None
         self._raw_cache: dict[int, pd.DataFrame] = {}
         self._adj_cache: dict[int, pd.DataFrame] = {}
@@ -113,6 +118,8 @@ class MatchupModel:
     def training_rows(self, week: int) -> pd.DataFrame:
         f = self.frame
         rows = f[(f["week"] >= MIN_TRAIN_WEEK) & (f["week"] < week) & f["actual"].notna()]
+        if "partial" in rows:  # games cut short by injury aren't a fair training target
+            rows = rows[rows["partial"] == 0]
         if self.train_max_role and "role_rank" in rows:
             rows = rows[rows["role_rank"] <= self.train_max_role]
         return rows
@@ -132,6 +139,10 @@ class MatchupModel:
         # fixed rule (not learned): teammates returning from injury take back their share
         if "returning_adj" in out:
             pred = pred - self.returning_adj * out["returning_adj"].fillna(0).to_numpy()
+        # fixed rule: backups inherit an injured starter's workload, at reduced
+        # efficiency (they're usually less skilled than the player they replace)
+        if self.vacated_eff and "vacated_gain" in out:
+            pred = pred + self.vacated_eff * out["vacated_gain"].fillna(0).to_numpy()
         out["projection"] = np.clip(pred, 0, None)
         self._raw_cache[week] = out
         return out
@@ -228,8 +239,10 @@ class MatchupModel:
             out["projection"] = np.clip(out["projection"] + out["matchup_adj"], 0, None)
         out["projection"] = out["projection"].round(1)
         out["games"] = out["games_played"]
-        extra = [c for c in ["xfp_l3", "xfp_szn", "xfp_rz_pg", "returning_adj", "depth_rank",
-                             "matchup_adj", "def_vs_pos"] if c in out]
+        if "vacated_gain" in out:
+            out["vacated_adj"] = (self.vacated_eff * out["vacated_gain"].fillna(0)).round(1)
+        extra = [c for c in ["xfp_l3", "xfp_szn", "xfp_rz_pg", "returning_adj", "vacated_adj",
+                             "depth_rank", "matchup_adj", "def_vs_pos"] if c in out]
         return out.sort_values("projection", ascending=False).reset_index(drop=True)[
             COLUMNS + [c for c in FEATURES + extra if c not in COLUMNS]]
 
