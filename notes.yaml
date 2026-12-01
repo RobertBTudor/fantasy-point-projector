@@ -1,0 +1,27 @@
+# Manual notes: your knowledge layered on top of the model.
+#
+# Each note can:
+#   adjust: points added to the projection (-2.5), or a percent ("-15%")
+#   widen:  range multiplier around the projection (1.4 = 40% wider floor-to-ceiling,
+#           for boom-or-bust roles; 0.8 = steadier than the model thinks)
+#   start / end: first and last week the note applies (default: every week)
+#
+# Notes only change what the tools show (my_lineup.py, project_week.py, the player
+# menu). The model and its accuracy scores are untouched, and once a week is played,
+# my_lineup.py reports whether your notes beat the model on those players.
+notes:
+  - player: Deebo Samuel
+    note: Gadget role (rushing, screens) - can be more or less useful week to week
+    adjust: +2
+    widen: 1.4
+    start: 13
+
+  - player: Kyren Williams
+    note: Playing through injury; Corum taking a bigger share
+    adjust: -2.5
+    start: 13
+
+  - player: Blake Corum
+    note: Bigger share while Kyren is limited (near 50/50 backfield)
+    adjust: +2.5
+    start: 13

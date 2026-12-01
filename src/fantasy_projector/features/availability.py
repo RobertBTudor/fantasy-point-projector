@@ -12,9 +12,22 @@ UNAVAILABLE_ROSTER = {"RES", "INA", "CUT", "RET", "DEV", "EXE", "SUS", "PUP", "N
 
 
 def week_status(injuries: pd.DataFrame, rosters: pd.DataFrame, week: int) -> pd.DataFrame:
-    """Per player for `week`: roster team/status, report status and practice status."""
+    """Per player for `week`: roster team/status, report status and practice status.
+
+    Early in the week the new injury report isn't published yet; until it is, players
+    ruled Out/Doubtful last week are assumed still out (otherwise they'd look healthy
+    and "returning", and their teammates would be marked down for nothing).
+    """
     inj = injuries[injuries["week"] == week].set_index("player_id")
-    ros = rosters[rosters["week"] == week].set_index("player_id")
+    if inj.empty and not injuries.empty:
+        prev = injuries[injuries["week"] < week]
+        if not prev.empty:
+            last = prev[prev["week"] == prev["week"].max()]
+            inj = last[last["report_status"].isin(["Out", "Doubtful"])].set_index("player_id")
+    # roster status: this week's if published, else the player's most recent one from
+    # the last 2 weeks (someone on IR last week is still on IR until a new roster says so)
+    recent = rosters[rosters["week"].between(week - 2, week)].sort_values("week")
+    ros = recent.groupby("player_id").last()
     out = pd.DataFrame({
         "roster_team": ros["team"], "roster_status": ros["status"],
     }).join(inj[["report_status", "practice_status"]], how="outer")

@@ -8,6 +8,7 @@ Usage: python scripts/project_week.py --week 12
 import argparse
 
 from fantasy_projector import db
+from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import POSITIONS, SEASON
 from fantasy_projector.models import baseline
 from fantasy_projector.models.matchup import MatchupModel
@@ -31,13 +32,16 @@ def main() -> None:
     try:
         if args.model == "matchup":
             print("Building features...")
-            proj = MatchupModel(conn, args.season).project(conn, args.week, args.season)
+            proj = MatchupModel(conn, args.season).project_with_range(args.week)
+            proj = manual_notes.apply(proj, args.week)  # your notes.yaml adjustments
             if not args.all:
                 proj = proj[proj["role_rank"] <= 3]
             proj = proj.rename(columns={"points_l3": "last3_avg", "spread_team": "spread"})
             proj["last3_avg"] = proj["last3_avg"].round(1)
             proj["role"] = proj["position"] + proj["role_rank"].astype(int).astype(str)
-            show = ["player_name", "team", "role", "opp", "spread", "last3_avg", "projection"]
+            proj["note"] = proj["note"].str.slice(0, 40)
+            show = ["player_name", "team", "role", "opp", "spread", "last3_avg", "floor",
+                    "projection", "ceiling", "note"]
             note = "matchup model"
         else:
             proj = baseline.project(conn, args.week, args.season, args.games)

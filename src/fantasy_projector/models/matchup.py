@@ -15,6 +15,7 @@ from sklearn.preprocessing import StandardScaler
 from fantasy_projector.config import MIN_TRAIN_WEEK, POSITIONS, SEASON
 from fantasy_projector.features.build import build
 from fantasy_projector.features.history import PREV_FEATURES, ROLE_FEATURES
+from fantasy_projector.models import intervals
 
 FEATURES = [
     # recent usage and production
@@ -231,6 +232,26 @@ class MatchupModel:
                              "matchup_adj", "def_vs_pos"] if c in out]
         return out.sort_values("projection", ascending=False).reset_index(drop=True)[
             COLUMNS + [c for c in FEATURES + extra if c not in COLUMNS]]
+
+    def project_with_range(self, week: int) -> pd.DataFrame:
+        """project() plus floor (10th percentile) and ceiling (90th percentile).
+
+        The range comes from the model's own misses in earlier weeks only.
+        """
+        out = self.project(None, week)
+        if out.empty:
+            return out.assign(floor=pd.Series(dtype=float), ceiling=pd.Series(dtype=float))
+        past = []
+        for w in range(MIN_TRAIN_WEEK + 1, week):
+            p = self.project(None, w)
+            if not p.empty:
+                past.append(p.merge(self.frame.loc[self.frame["week"] == w,
+                                                   ["player_id", "actual"]], on="player_id"))
+        past = pd.concat(past) if past else pd.DataFrame()
+        if past.empty:
+            return out.assign(floor=np.nan, ceiling=np.nan)
+        past = past[past["role_rank"] <= 3]  # the players that matter
+        return intervals.apply(out, intervals.fit(past))
 
     def importance(self, week: int, top: int = 15) -> pd.Series:
         """Gain-based feature importance from a LightGBM fit on weeks before `week`."""

@@ -50,15 +50,19 @@ def game_log(conn: sqlite3.Connection, player_id: str, season: int = SEASON) -> 
 
 def unavailable_reason(conn: sqlite3.Connection, player_id: str, season: int,
                        week: int) -> str | None:
-    """Why a player has no projection: injury report or roster status for the week."""
-    inj = db.read_sql(conn, "SELECT report_status, injury FROM injuries "
-                            "WHERE player_id = ? AND season = ? AND week = ?",
-                      [player_id, season, week])
-    if not inj.empty and inj.iloc[0].report_status == "Out":
-        return f"ruled OUT ({inj.iloc[0].injury or 'injury'})"
+    """Why a player has no projection: injury report or roster status for the week.
+
+    If the week's report/roster isn't published yet, the most recent one is used
+    (matching how projections carry statuses forward)."""
+    inj = db.read_sql(conn, "SELECT week, report_status, injury FROM injuries "
+                            "WHERE player_id = ? AND season = ? AND week BETWEEN ? AND ? "
+                            "ORDER BY week DESC LIMIT 1", [player_id, season, week - 1, week])
+    if not inj.empty and inj.iloc[0].report_status in ("Out", "Doubtful"):
+        when = "" if inj.iloc[0].week == week else " last week; no new report yet"
+        return f"ruled {inj.iloc[0].report_status.upper()} ({inj.iloc[0].injury or 'injury'}){when}"
     ros = db.read_sql(conn, "SELECT status FROM roster_status "
-                            "WHERE player_id = ? AND season = ? AND week = ?",
-                      [player_id, season, week])
+                            "WHERE player_id = ? AND season = ? AND week BETWEEN ? AND ? "
+                            "ORDER BY week DESC LIMIT 1", [player_id, season, week - 2, week])
     labels = {"RES": "on injured reserve", "INA": "inactive", "CUT": "released",
               "DEV": "on the practice squad", "RET": "retired"}
     if not ros.empty and ros.iloc[0].status in labels:

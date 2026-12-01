@@ -1,5 +1,8 @@
 """Project my lineup (from lineup.yaml) for a week, with actual points once played.
 
+Each player gets a floor (he scores below it ~1 week in 10), a projection, and a
+ceiling (above it ~1 week in 10).
+
 Usage: python scripts/my_lineup.py                (next unplayed week)
        python scripts/my_lineup.py --week 12
        python scripts/my_lineup.py --week 11 --espn  (add ESPN's projections)
@@ -13,6 +16,7 @@ import requests
 import yaml
 
 from fantasy_projector import db, players
+from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import ROOT, SEASON
 from fantasy_projector.models.matchup import MatchupModel
 
@@ -74,7 +78,7 @@ def main() -> None:
         week = args.week or int(last) + 1
         print(f"Building features... (week {week})")
         model = MatchupModel(conn, args.season)
-        proj = model.project(conn, week, args.season).set_index("player_id")
+        proj = manual_notes.apply(model.project_with_range(week), week).set_index("player_id")
         frame = model.frame[model.frame["week"] == week].set_index("player_id")
         played = week <= int(last)
 
@@ -92,8 +96,13 @@ def main() -> None:
                     r = pd.concat([frame.loc[p.player_id], r[~r.index.isin(frame.columns)]])
                     r["projection"] = proj.loc[p.player_id, "projection"]
                     r["matchup_adj"] = proj.loc[p.player_id, "matchup_adj"]
+                mine = proj.loc[p.player_id, "note"]
                 row.update({"role": f"{r.position}{int(r.role_rank)}", "opp": r.opp,
-                            "proj": r.projection, "note": notes(r)})
+                            "floor": proj.loc[p.player_id, "floor"], "proj": r.projection,
+                            "ceiling": proj.loc[p.player_id, "ceiling"],
+                            "note": ", ".join(x for x in [notes(r), mine and f"NOTE: {mine}"] if x)})
+                if mine:
+                    row["model"] = proj.loc[p.player_id, "model_projection"]
             else:
                 reason = players.unavailable_reason(conn, p.player_id, args.season, week)
                 row.update({"proj": 0.0, "note": reason or "no game (bye?)"})
@@ -110,8 +119,8 @@ def main() -> None:
         conn.close()
 
     t = pd.DataFrame(rows)
-    cols = [c for c in ["player", "pos", "team", "role", "opp", "proj", "ESPN", "actual", "note"]
-            if c in t]
+    cols = [c for c in ["player", "pos", "team", "role", "opp", "floor", "proj", "ceiling",
+                        "model", "ESPN", "actual", "note"] if c in t]
     for slot, title in [("starter", "Starters"), ("bench", "Bench")]:
         s = t[t["slot"] == slot]
         if s.empty:
@@ -124,6 +133,16 @@ def main() -> None:
         if played:
             total += f" | actual: {s['actual'].sum():.1f}"
         print(total)
+
+    # did my notes help? (played weeks, players with an active note)
+    if played and "model" in t:
+        noted = t[t["model"].notna()]
+        if not noted.empty:
+            m_miss = (noted["model"] - noted["actual"]).abs().mean()
+            n_miss = (noted["proj"] - noted["actual"]).abs().mean()
+            verdict = "notes helped" if n_miss < m_miss else "model alone was closer"
+            print(f"\nYour notes ({len(noted)} players): avg miss {n_miss:.1f} with notes vs "
+                  f"{m_miss:.1f} model alone -> {verdict}")
 
     # start/sit: bench players projected above a starter at the same position
     # (RB/WR/TE can swap through a flex spot, so they're compared together)

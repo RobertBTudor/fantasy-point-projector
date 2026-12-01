@@ -8,6 +8,7 @@ import argparse
 import pandas as pd
 
 from fantasy_projector import db, players
+from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import SEASON
 from fantasy_projector.models import baseline
 from fantasy_projector.models.matchup import MatchupModel
@@ -167,7 +168,13 @@ def show_player(conn, player: pd.Series, week: int, season: int, n_games: int,
     reason = (players.unavailable_reason(conn, player.player_id, season, week)
               if mrow.empty else None)
     if not mrow.empty and pd.notna(mrow.iloc[0].get("projection")):
-        print(f"Week {week} projection: {mrow.iloc[0].projection:.1f} pts (matchup model)")
+        r0 = mrow.iloc[0]
+        print(f"Week {week} projection: {r0.projection:.1f} pts (matchup model)")
+        if r0.get("note"):
+            print(f"  Your note: {r0.note} (model alone: {r0.model_projection:.1f})")
+        if pd.notna(r0.get("floor")):
+            print(f"  Range: floor {r0.floor:.1f} - ceiling {r0.ceiling:.1f} "
+                  f"(below/above ~1 week in 10)")
     if reason:
         print(f"Week {week}: no projection, {reason}")
     elif not proj.empty:
@@ -224,7 +231,9 @@ def main() -> None:
         print("Building matchup features...")
         model = MatchupModel(conn, args.season)
         week_rows = model.frame[model.frame["week"] == week].merge(
-            model.project(conn, week, args.season)[["player_id", "projection", "matchup_adj"]],
+            manual_notes.apply(model.project_with_range(week), week)[
+                ["player_id", "projection", "matchup_adj", "floor", "ceiling",
+                 "model_projection", "note"]],
             on="player_id", how="left")
 
         print(f"Player lookup: {args.season}, projecting week {week}. Type q to quit.")
