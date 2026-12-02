@@ -23,6 +23,26 @@ def load(path: str | Path = DEFAULT_PATH) -> list[dict]:
         return (yaml.safe_load(f) or {}).get("notes") or []
 
 
+def game_corrections(pg: pd.DataFrame, path: str | Path = DEFAULT_PATH
+                     ) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+    """(injured, not_injured) sets of (player_id, week) from notes.yaml's fact
+    corrections, matched against player names in `pg`."""
+    path = Path(path)
+    if not path.exists():
+        return set(), set()
+    with open(path) as f:
+        cfg = yaml.safe_load(f) or {}
+    out = []
+    for key in ("injured_games", "not_injured_games"):
+        found = set()
+        for item in cfg.get(key) or []:
+            hit = pg[(pg["week"] == item["week"])
+                     & pg["player_name"].map(lambda n: _matches(item["player"], n))]
+            found |= set(zip(hit["player_id"], hit["week"]))
+        out.append(found)
+    return out[0], out[1]
+
+
 def _matches(note_player: str, player_name: str) -> bool:
     """Every word of the note's name appears in the player's name ("Deebo Samuel"
     matches "Deebo Samuel Sr."), ignoring case and punctuation."""

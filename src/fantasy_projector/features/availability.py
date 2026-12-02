@@ -19,12 +19,20 @@ def week_status(injuries: pd.DataFrame, rosters: pd.DataFrame, week: int) -> pd.
     ruled Out/Doubtful last week are assumed still out (otherwise they'd look healthy
     and "returning", and their teammates would be marked down for nothing).
     """
-    inj = injuries[injuries["week"] == week].set_index("player_id")
-    if inj.empty and not injuries.empty:
-        prev = injuries[injuries["week"] < week]
-        if not prev.empty:
-            last = prev[prev["week"] == prev["week"].max()]
-            inj = last[last["report_status"].isin(["Out", "Doubtful"])].set_index("player_id")
+    this_week = injuries[injuries["week"] == week]
+    # carry forward per team: midweek, only some teams (e.g. Thursday's) have reported.
+    # (Without a team column, fall back to: carry forward only if nobody has reported.)
+    if "team" in injuries:
+        not_reported = ~injuries["team"].isin(set(this_week["team"]))
+    else:
+        not_reported = pd.Series(this_week.empty, index=injuries.index)
+    prev = injuries[(injuries["week"] < week) & not_reported]
+    carried = pd.DataFrame(columns=injuries.columns)
+    if not prev.empty:
+        last = prev.sort_values("week").groupby("player_id").tail(1)
+        last = last[last["week"] >= week - 2]  # last week's (or the week before a bye)
+        carried = last[last["report_status"].isin(["Out", "Doubtful"])]
+    inj = pd.concat([this_week, carried]).drop_duplicates("player_id").set_index("player_id")
     # roster status: this week's if published, else the player's most recent one from
     # the last 2 weeks (someone on IR last week is still on IR until a new roster says so)
     recent = rosters[rosters["week"].between(week - 2, week)].sort_values("week")

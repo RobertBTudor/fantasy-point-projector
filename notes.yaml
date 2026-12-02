@@ -25,3 +25,15 @@ notes:
     note: Bigger share while Kyren is limited (near 50/50 backfield)
     adjust: +2.5
     start: 13
+
+# Fact corrections -- unlike the notes above, these DO feed the model.
+# A game a player left early with an injury is skipped in his averages and in the
+# defense's rating. The model detects these from snap counts + the next injury report;
+# use these lists when you know better than the data (e.g. before the report is out).
+injured_games:        # left early hurt: don't count this game
+  - player: Colston Loveland
+    week: 12
+    note: Injured vs DET
+
+not_injured_games:    # low snaps but NOT hurt (benched, rested): count it normally
+  []

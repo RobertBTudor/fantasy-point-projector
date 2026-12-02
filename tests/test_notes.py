@@ -31,6 +31,17 @@ def test_points_percent_and_widen():
     assert out.loc["Blake Corum", "note"] == ""
 
 
+def test_game_corrections(tmp_path):
+    path = tmp_path / "notes.yaml"
+    path.write_text("injured_games:\n  - player: Colston Loveland\n    week: 12\n"
+                    "not_injured_games:\n  - player: Kyren Williams\n    week: 9\n")
+    pg = pd.DataFrame({"player_id": ["te", "te", "rb"], "week": [11, 12, 9],
+                       "player_name": ["Colston Loveland", "Colston Loveland", "Kyren Williams"]})
+    injured, not_injured = notes.game_corrections(pg, path)
+    assert injured == {("te", 12)}
+    assert not_injured == {("rb", 9)}
+
+
 def test_week_window_and_not_playing():
     out = notes.apply(_df(), 12, NOTES).set_index("player_name")
     assert out.loc["Deebo Samuel Sr.", "projection"] == 8.0  # before start

@@ -9,6 +9,7 @@ import sqlite3
 import pandas as pd
 
 from fantasy_projector import db
+from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import POSITIONS, PRIOR_SEASONS, SCORING, SEASON
 from fantasy_projector.features import (availability, defense, history, qb, roles, rolling,
                                         tendencies)
@@ -24,7 +25,10 @@ MATCHUPS = [
 ]
 
 
-def load(conn: sqlite3.Connection, season: int = SEASON) -> dict[str, pd.DataFrame]:
+def load(conn: sqlite3.Connection, season: int = SEASON,
+         use_corrections: bool = True) -> dict[str, pd.DataFrame]:
+    """All inputs for feature building. `use_corrections` applies notes.yaml's fact
+    corrections (injured_games / not_injured_games)."""
     pg = db.read_sql(conn, "SELECT * FROM player_games WHERE season = ?", [season])
     pg["points"] = fantasy_points(pg)
     plays = db.read_sql(conn, """
@@ -45,7 +49,9 @@ def load(conn: sqlite3.Connection, season: int = SEASON) -> dict[str, pd.DataFra
     prior_pg = (db.read_sql(conn, f"SELECT * FROM player_games WHERE season IN "
                                   f"({','.join('?' * len(prior))})", prior)
                 if prior else pd.DataFrame())
+    corrections = manual_notes.game_corrections(pg) if use_corrections else (set(), set())
     return {"pg": pg, "plays": roles.label_plays(plays), "games": games, "ngs": ngs,
+            "game_corrections": corrections,
             "injuries": injuries, "rosters": rosters, "weather": weather, "qb_depth": depth,
             "depth_chart": depth_chart, "history": history.prior_averages(prior_pg)}
 
@@ -158,7 +164,11 @@ def partial_games_before(data: dict[str, pd.DataFrame], week: int) -> set[tuple[
                | set(zip(plays["receiver_id"].dropna(),
                          plays.loc[plays["receiver_id"].notna(), "week"])))
     flags = availability.flag_partial_games(pg, inj, ros, fumbles)
-    return set(zip(pg.loc[flags, "player_id"], pg.loc[flags, "week"]))
+    found = set(zip(pg.loc[flags, "player_id"], pg.loc[flags, "week"]))
+    # your fact corrections in notes.yaml override the detection
+    injured, not_injured = data.get("game_corrections", (set(), set()))
+    found |= {(p, w) for p, w in injured if w < week}
+    return found - not_injured
 
 
 def features_for_week(data: dict[str, pd.DataFrame], week: int,
