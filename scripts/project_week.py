@@ -7,6 +7,7 @@ Usage: python scripts/project_week.py --week 12
 """
 import argparse
 
+import _bootstrap  # noqa: F401  (puts src/ on the path)
 from fantasy_projector import db
 from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import POSITIONS, SEASON

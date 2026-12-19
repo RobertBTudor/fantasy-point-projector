@@ -1,7 +1,7 @@
 # Sample lineup: replace with your own. Names are matched like the player menu search (case and punctuation
 # don't matter). Run: python scripts/my_lineup.py --week 12
 starters:
-  - Tyler Shough
+  - Cam Ward
   - Kyren Williams
   - Javonte Williams
   - Caleb Douglas
@@ -11,7 +11,7 @@ starters:
   - Jaylen Waddle
 
 bench:
-  - Devaughn Vele
+  - Harrison Wallace III
   - Rico Dowdle
   - A.J. Brown
-  - Tre Tucker
+  - Adonai Mitchell

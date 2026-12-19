@@ -13,6 +13,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
+import _bootstrap  # noqa: F401  (puts src/ on the path)
 from fantasy_projector import db
 from fantasy_projector.config import SEASON
 from fantasy_projector.models import baseline, evaluate

@@ -15,6 +15,7 @@ import pandas as pd
 import requests
 import yaml
 
+import _bootstrap  # noqa: F401  (puts src/ on the path)
 from fantasy_projector import db, players
 from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import ROOT, SEASON
@@ -129,7 +130,7 @@ def main() -> None:
         if s.empty:
             continue
         print(f"\n== {title}, week {week} ==")
-        print(s[cols].fillna("").to_string(index=False))
+        print(s[cols].astype(object).fillna("").to_string(index=False))
         total = f"{title} projected: {s['proj'].sum():.1f}"
         if "ESPN" in s:
             total += f" | ESPN: {pd.to_numeric(s['ESPN'], errors='coerce').sum():.1f}"

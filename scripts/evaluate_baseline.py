@@ -6,6 +6,7 @@ Usage: python scripts/evaluate_baseline.py
 import argparse
 from functools import partial
 
+import _bootstrap  # noqa: F401  (puts src/ on the path)
 from fantasy_projector import db
 from fantasy_projector.config import MIN_TRAIN_WEEK, SEASON
 from fantasy_projector.models import baseline, evaluate

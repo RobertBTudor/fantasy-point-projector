@@ -7,6 +7,7 @@ Usage: python scripts/refresh_news.py
 """
 import argparse
 
+import _bootstrap  # noqa: F401  (puts src/ on the path)
 from fantasy_projector import db
 from fantasy_projector.config import SEASON
 from fantasy_projector.ingest.refresh import refresh_context

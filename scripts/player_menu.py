@@ -7,6 +7,7 @@ import argparse
 
 import pandas as pd
 
+import _bootstrap  # noqa: F401  (puts src/ on the path)
 from fantasy_projector import db, players
 from fantasy_projector import notes as manual_notes
 from fantasy_projector.config import SEASON
