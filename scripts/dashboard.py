@@ -13,9 +13,13 @@ Commands (type `help` inside):
 """
 import argparse
 import re
+import sys
 
 import pandas as pd
 import yaml
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.formatted_text import HTML
 from rich import box
 from rich.console import Console, Group
 from rich.panel import Panel
@@ -72,6 +76,42 @@ def fmt(v, digits: int = 1) -> str:
     return "-" if v is None or pd.isna(v) else f"{v:.{digits}f}"
 
 
+COMMANDS = {"lineup": "your lineup.yaml", "top ": "rankings, e.g. top wr 10",
+            "week ": "switch weeks, e.g. week 15", "compare ": "compare a, b",
+            "help": "list commands", "q": "quit"}
+
+
+class NameCompleter(Completer):
+    """Suggests player names as you type: every typed word must appear in the name, so
+    'har wal' finds Harrison Wallace III. Works after 'vs' or a comma for comparisons."""
+
+    def __init__(self, dash: "Dashboard", limit: int = 10):
+        self.dash, self.limit = dash, limit
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        # complete only the part after the last "vs" / comma (comparisons)
+        parts = re.split(r"(\s+vs\.?\s+|,\s*|^compare\s+)", text, flags=re.I)
+        segment = parts[-1]
+        if len(parts) == 1:  # first word could be a command
+            for cmd, meta in COMMANDS.items():
+                if segment and cmd.startswith(segment.lower()) and cmd.strip() != segment.lower():
+                    yield Completion(cmd, start_position=-len(segment), display_meta=meta)
+            if re.match(r"(top|week|help|lineup|q$)", segment.lower()):
+                return
+        words = [players._norm(w) for w in segment.split() if players._norm(w)]
+        if not words or len(words[0]) < 2:
+            return
+        shown = 0
+        for name, norm_words, meta in self.dash.name_index():
+            # each typed word must start one of the name's words ("wal" -> "wallace")
+            if all(any(n.startswith(w) for n in norm_words) for w in words):
+                yield Completion(name, start_position=-len(segment), display_meta=meta)
+                shown += 1
+                if shown >= self.limit:
+                    return
+
+
 class Dashboard:
     def __init__(self, season: int, week: int | None):
         self.season = season
@@ -85,6 +125,7 @@ class Dashboard:
         with console.status("Building features..."):
             self.model = MatchupModel(self.conn, season)
         self._weeks: dict[int, pd.DataFrame] = {}
+        self._names: dict[int, list] = {}
         self.set_week(week or self.last_played + 1)
 
     # ---------- data ----------
@@ -114,6 +155,9 @@ class Dashboard:
             return None
         if len(matches) == 1:
             return matches.iloc[0]
+        exact = matches[matches["player_name"].map(players._norm) == players._norm(query)]
+        if len(exact) == 1:
+            return exact.iloc[0]
         # prefer players with a role this week when the search is ambiguous
         active = matches[matches["player_id"].isin(self.wk["player_id"])]
         if len(active) == 1:
@@ -138,6 +182,21 @@ class Dashboard:
         if pick.isdigit() and 1 <= int(pick) <= len(matches):
             return matches.iloc[int(pick) - 1]
         return None
+
+    def name_index(self) -> list[tuple[str, list[str], str]]:
+        """(name, normalized name words, menu text) for autocomplete, best players first."""
+        if self.week not in self._names:
+            everyone = db.read_sql(self.conn, "SELECT player_id, player_name, position, team, week "
+                                              "FROM player_games WHERE season = ?", [self.season])
+            everyone = everyone.sort_values("week").groupby("player_id").last().reset_index()
+            proj = self.wk.set_index("player_id")["projection"]
+            everyone["proj"] = everyone["player_id"].map(proj)
+            everyone = everyone.sort_values("proj", ascending=False, na_position="last")
+            self._names[self.week] = [
+                (r.player_name, [players._norm(w) for w in re.split(r"[\s-]+", r.player_name)],
+                 f"{r.position} {r.team}" + (f"  {r.proj:.1f}" if pd.notna(r.proj) else "  no game"))
+                for r in everyone.itertuples()]
+        return self._names[self.week]
 
     def row(self, player_id: str) -> pd.Series | None:
         r = self.wk[self.wk["player_id"] == player_id]
@@ -387,11 +446,17 @@ class Dashboard:
     def loop(self) -> None:
         state = "played" if self.played else "upcoming"
         console.print(Panel(f"[bold]NFL Fantasy Projector[/]  ·  {self.season} week {self.week} "
-                            f"({state})\nType a player's name, [cyan]help[/] for commands, "
+                            f"({state})\nStart typing a name: suggestions appear as you type (arrows/Tab to pick). [cyan]help[/] for commands, "
                             f"[cyan]q[/] to quit.", border_style="bright_blue", box=box.ROUNDED))
+        session = (PromptSession(completer=NameCompleter(self), complete_while_typing=True)
+                   if sys.stdin.isatty() else None)
         while True:
             try:
-                cmd = console.input(f"\n[bold bright_blue]wk{self.week} ›[/] ")
+                if session:  # live suggestions: arrow keys / Tab to pick, Enter to run
+                    console.print()
+                    cmd = session.prompt(HTML(f"<b><ansibrightblue>wk{self.week} ›</ansibrightblue></b> "))
+                else:
+                    cmd = console.input(f"\n[bold bright_blue]wk{self.week} ›[/] ")
             except (EOFError, KeyboardInterrupt):
                 console.print()
                 break
