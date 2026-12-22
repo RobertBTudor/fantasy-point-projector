@@ -31,6 +31,7 @@ On a Mac, if LightGBM fails to load, run `brew install libomp`.
 
 | Task | Command |
 |---|---|
+| Open the dashboard (search players, compare, rankings, lineup) | `python scripts/dashboard.py` |
 | Rank players for a week | `python scripts/project_week.py --week 13` |
 | Look up a player | `python scripts/player_menu.py` |
 | Project a lineup | `python scripts/my_lineup.py --week 13` |
